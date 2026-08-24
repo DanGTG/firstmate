@@ -2403,6 +2403,27 @@ if [ "$KIND" != secondmate ]; then
   reap_task_worktree_processes worktree "$WT" "$TASK_TMP"
 fi
 
+# Orca can leave ordinary project-clone terminals behind when setup or
+# inspection opened them outside the task worktree.  Close only terminals
+# whose exact project path and live idle-shell proof pass; ambiguous state is
+# retained and reported by the helper rather than becoming teardown authority.
+if [ "$BACKEND" = orca ] && [ -n "$PROJ" ] && [ -d "$PROJ" ]; then
+  if idle_project_terminals=$(fm_backend_orca_idle_project_terminals "$PROJ" "$T_ORCA"); then
+    while IFS= read -r idle_terminal; do
+      [ -n "$idle_terminal" ] || continue
+      if orca terminal close --terminal "$idle_terminal" --json >/dev/null 2>&1; then
+        echo "teardown: closed idle Orca project terminal $idle_terminal" >&2
+      else
+        echo "warning: could not close idle Orca project terminal $idle_terminal; leaving it open" >&2
+      fi
+    done <<IDLE_TERMINALS
+$idle_project_terminals
+IDLE_TERMINALS
+  else
+    echo "warning: could not inspect Orca project terminals for $PROJ; leaving them open" >&2
+  fi
+fi
+
 # Fix 3 (see script header): sweep remote job workers abandoned by an already
 # pruned code root. Best effort - a sweep failure never blocks this teardown.
 "$SCRIPT_DIR/fm-remote-job-reap-orphans.sh" >&2 || true

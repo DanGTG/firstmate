@@ -203,6 +203,52 @@ fm_backend_orca_capture() {  # <terminal-id> <lines>
   fm_backend_orca_json_text "$out"
 }
 
+# fm_backend_orca_idle_project_terminals: print handles for terminals in the
+# exact project clone whose live Orca metadata and rendered screen prove an
+# idle shell with no attached agent or waiting process.  Unknown or malformed
+# terminal state is deliberately omitted.
+fm_backend_orca_idle_project_terminals() {  # <project-path> [excluded-handle]
+  local project=$1 excluded=${2:-} list handle show screen
+  fm_backend_orca_tool_check || return 1
+  list=$(orca terminal list --json 2>/dev/null) || return 1
+  while IFS= read -r handle; do
+    [ -n "$handle" ] || continue
+    [ "$handle" != "$excluded" ] || continue
+    show=$(orca terminal show --terminal "$handle" --json 2>/dev/null) || continue
+    if ! printf '%s' "$show" | node -e '
+const fs = require("fs");
+const project = process.argv[1];
+let data;
+try { data = JSON.parse(fs.readFileSync(0, "utf8")); } catch (_) { process.exit(1); }
+const t = data.result && data.result.terminal;
+if (!t || t.worktreePath !== project || t.connected !== true || t.agentWait !== null) process.exit(1);
+if (t.agent || t.agentSession || t.agentId || t.worker || t.workerId) process.exit(1);
+' "$project"; then
+      continue
+    fi
+    screen=$(orca terminal read --terminal "$handle" --screen --json 2>/dev/null) || continue
+    if printf '%s' "$screen" | node -e '
+const fs = require("fs");
+let data;
+try { data = JSON.parse(fs.readFileSync(0, "utf8")); } catch (_) { process.exit(1); }
+const t = data.result && data.result.terminal;
+const tail = t && Array.isArray(t.tail) ? t.tail : [];
+const last = tail.map(x => String(x).trim()).filter(Boolean).at(-1) || "";
+if (!t || t.status !== "running" || !/[%$#>]\s*$/.test(last)) process.exit(1);
+'; then
+      printf '%s\n' "$handle"
+    fi
+  done < <(printf '%s' "$list" | node -e '
+const fs = require("fs");
+let data;
+try { data = JSON.parse(fs.readFileSync(0, "utf8")); } catch (_) { process.exit(1); }
+const terminals = data.result && Array.isArray(data.result.terminals) ? data.result.terminals : [];
+for (const t of terminals) {
+  if (typeof t.handle === "string" && t.worktreePath && t.connected === true) console.log(t.handle);
+}
+' 2>/dev/null) || return 1
+}
+
 fm_backend_orca_json_text() {  # <json>
   printf '%s' "$1" | node -e '
 const fs = require("fs");

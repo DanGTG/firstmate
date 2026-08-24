@@ -1297,6 +1297,22 @@ test_dispatcher_sources_orca_and_routes_primitives() {
   pass "fm-backend dispatcher: accepts orca and routes capture through bin/backends/orca.sh"
 }
 
+test_idle_project_terminals_require_live_idle_shell_proof() {
+  local out
+  orca_case idle-project-terminals
+  printf '%s\n' '{"ok":true,"result":{"terminals":[' \
+    '{"handle":"idle-1","worktreePath":"/project","connected":true,"agentWait":null},' \
+    '{"handle":"agent-1","worktreePath":"/project","connected":true,"agentWait":{"kind":"agent"}},' \
+    '{"handle":"other-1","worktreePath":"/other","connected":true,"agentWait":null}' \
+    ']}}' > "$RESP/1.out"
+  printf '%s\n' '{"ok":true,"result":{"terminal":{"handle":"idle-1","worktreePath":"/project","connected":true,"agentWait":null}}}' > "$RESP/2.out"
+  printf '%s\n' '{"ok":true,"result":{"terminal":{"status":"running","tail":["dan@host project %"]}}}' > "$RESP/3.out"
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_idle_project_terminals /project excluded' "$ROOT" )
+  [ "$out" = "idle-1" ] || fail "idle terminal proof should return only idle-1, got '$out'"
+  pass "fm_backend_orca_idle_project_terminals: filters exact project path and live idle shell proof"
+}
+
 test_capture_reads_terminal_tail_json
 test_capture_falls_back_to_text_fields
 test_capture_fails_on_orca_error_json
@@ -1320,6 +1336,7 @@ test_remove_worktree_refuses_empty_id
 test_remove_worktree_rejects_orca_error_json
 test_worktree_path_resolves_id
 test_dispatcher_sources_orca_and_routes_primitives
+test_idle_project_terminals_require_live_idle_shell_proof
 test_json_get_ignores_undocumented_terminal_id_shapes
 test_worktree_and_terminal_helpers_parse_json
 test_worktree_create_removes_worktree_when_path_missing
