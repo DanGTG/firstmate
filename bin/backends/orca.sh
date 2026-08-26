@@ -178,10 +178,21 @@ fm_backend_orca_send_literal() {  # <terminal-id> <text>
 }
 
 fm_backend_orca_remove_worktree() {  # <worktree-id>
-  local worktree_id=${1:-}
+  local worktree_id=${1:-} out rc
   [ -n "$worktree_id" ] || { echo "error: missing Orca worktree id; cannot remove worktree" >&2; return 1; }
   fm_backend_orca_tool_check || return 1
-  fm_backend_orca_run_json orca worktree rm --worktree "id:$worktree_id" --force --json
+  out=$(orca worktree rm --worktree "id:$worktree_id" --force --json 2>/dev/null)
+  rc=$?
+  # A worktree Orca no longer knows is the DESIRED end state, not a failure.
+  # Removal must be idempotent, or a task whose worktree was cleaned up outside
+  # firstmate can never retire its metadata and counts as in-flight forever.
+  # ONLY that one error code is tolerated. Every other failure stays fatal,
+  # INCLUDING a nonzero exit with no JSON - do not collapse those into success.
+  case "$out" in
+    *'"code": "selector_not_found"'*) return 0 ;;
+  esac
+  [ "$rc" -eq 0 ] || return 1
+  printf '%s' "$out" | fm_backend_orca_json_ok
 }
 
 fm_backend_orca_worktree_path() {
