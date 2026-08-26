@@ -2408,7 +2408,9 @@ fi
 # whose exact project path and live idle-shell proof pass; ambiguous state is
 # retained and reported by the helper rather than becoming teardown authority.
 if [ "$BACKEND" = orca ] && [ -n "$PROJ" ] && [ -d "$PROJ" ]; then
-  if idle_project_terminals=$(fm_backend_orca_idle_project_terminals "$PROJ" "$T_ORCA"); then
+  if ! fm_backend_source orca; then
+    echo "warning: could not load orca backend adapter; skipping idle project-terminal cleanup" >&2
+  elif idle_project_terminals=$(fm_backend_orca_idle_project_terminals "$PROJ" "$T_ORCA"); then
     while IFS= read -r idle_terminal; do
       [ -n "$idle_terminal" ] || continue
       if orca terminal close --terminal "$idle_terminal" --json >/dev/null 2>&1; then
