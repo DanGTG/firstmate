@@ -3576,7 +3576,23 @@ test_omp_resume_that_does_not_start_falls_back_to_fresh() {
   pass "fm-control relaunch: a resume that does not start falls back to a fresh relaunch"
 }
 
+test_omp_resume_in_an_unclear_state_is_not_launched_over() {
+  local dir out rc
+  dir=$(new_case ompunclear om4)
+  add_omp_lane "$dir" om4 strata-r9/coder 2026-12-01T00:00:00.000Z
+  # The resume launch leaves something the backend cannot classify.
+  awk '/encode launch-brief.*Firstmate operational input/ { print "        *\047--resume\047*) printf mystery > \"$D/command\" ;;" } { print }' \
+    "$dir/fakebin/tmux" >"$dir/fakebin/tmux.new"
+  cat "$dir/fakebin/tmux.new" >"$dir/fakebin/tmux"
+  out=$(relaunch_omp "$dir" om4); rc=$?
+  [ "$rc" -ne 0 ] || fail "an unconfirmed resume must refuse"$'\n'"$out"
+  assert_not_contains "$out" "relaunching fresh" "nothing may be launched over an unclear endpoint"
+  [ "$(grep -c 'encode launch-brief' "$dir/fake/literal")" = 1 ] || fail "only the resume may have been launched"
+  pass "fm-control relaunch: a resume in an unclear state is not launched over"
+}
+
 test_omp_local_ship_lane_resumes_its_session
+test_omp_resume_in_an_unclear_state_is_not_launched_over
 test_omp_resume_is_refused_where_it_does_not_apply
 test_omp_resume_that_does_not_start_falls_back_to_fresh
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint

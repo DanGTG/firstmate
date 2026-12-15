@@ -1384,8 +1384,9 @@ do_relaunch() {
   fi
 
   if ! state=$(wait_agent_state "$LAUNCH_WAIT" alive) \
-     && [ "$(fm_meta_get "$META" omp_resumed)" = 1 ]; then
-    # A resume that does not come up falls back to the fresh relaunch once.
+     && [ "$state" = dead ] && [ "$(fm_meta_get "$META" omp_resumed)" = 1 ]; then
+    # A resume that exited falls back to the fresh relaunch once. Any other
+    # reading may still be the resumed agent, so it takes the refusal below.
     echo "warning: resuming $ID's omp session did not start an agent; relaunching fresh" >&2
     FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_OMP_NO_RESUME=1 \
       FM_OMP_RESUME_ERROR="omp --resume did not start within ${LAUNCH_WAIT}s" \
