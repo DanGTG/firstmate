@@ -3503,6 +3503,7 @@ add_omp_lane() {
   printf 'omp' >"$dir/fake/command"
   printf 'omp' >"$dir/fake/becomes"
   mkdir -p "$dir/sessions/slot"
+  printf '%s\n' "$OMP_ID" >"$dir/home/state/$id.omp-session-id"
   printf '%s\n%s\n' '{"type":"title","v":1}' \
     "{\"type\":\"session\",\"id\":\"$OMP_ID\",\"timestamp\":\"$ts\",\"cwd\":\"$dir/wt\"}" \
     >"$dir/sessions/slot/x_$OMP_ID.jsonl"
@@ -3521,6 +3522,9 @@ test_omp_local_ship_lane_resumes_its_session() {
   local dir out rc launch flag
   dir=$(new_case ompres om1)
   add_omp_lane "$dir" om1 strata-r9/coder 2026-12-01T00:00:00.000Z
+  # A newer session in the same worktree, such as manual debugging, is not the lane's.
+  sed 's/"id":"[^"]*"/"id":"ffffffff-0000-4000-8000-000000000000"/' "$dir/sessions/slot/x_$OMP_ID.jsonl" \
+    >"$dir/sessions/slot/y_ffffffff-0000-4000-8000-000000000000.jsonl"
   out=$(relaunch_omp "$dir" om1); rc=$?
   expect_code 0 "$rc" "an omp resume relaunch should succeed"$'\n'"$out"
   launch=$(grep -F 'encode launch-brief' "$dir/fake/literal" | tail -1)
@@ -3547,6 +3551,8 @@ test_omp_resume_is_refused_where_it_does_not_apply() {
   while read -r name model ts; do
     dir=$(new_case "$name" om2)
     add_omp_lane "$dir" om2 "$model" "$ts"
+    [ "$name" != unrecorded ] || rm "$dir/home/state/om2.omp-session-id"
+    [ "$name" != other-worktree ] || sed -i.bak 's|"cwd":"[^"]*"|"cwd":"/elsewhere"|' "$dir/sessions/slot/x_$OMP_ID.jsonl"
     [ "$name" != scout ] || sed -i.bak 's/^kind=ship/kind=scout/' "$dir/home/state/om2.meta"
     out=$(relaunch_omp "$dir" om2 </dev/null); rc=$?
     expect_code 0 "$rc" "$name: the fresh relaunch should succeed"$'\n'"$out"
@@ -3554,10 +3560,11 @@ test_omp_resume_is_refused_where_it_does_not_apply() {
     [ -z "$(meta_field "$dir" om2 omp_session_id)" ] || fail "$name: no session id should be recorded"
   done <<CASES
 api-backed cloud/coder 2026-12-01T00:00:00.000Z
-reused-slot strata-r9/coder 1999-01-01T00:00:00.000Z
+unrecorded strata-r9/coder 2026-12-01T00:00:00.000Z
+other-worktree strata-r9/coder 2026-12-01T00:00:00.000Z
 scout strata-r9/coder 2026-12-01T00:00:00.000Z
 CASES
-  pass "fm-control relaunch: API models, scouts and another task's old session stay fresh"
+  pass "fm-control relaunch: API models, scouts and sessions the worker did not record stay fresh"
 }
 
 test_omp_resume_that_does_not_start_falls_back_to_fresh() {

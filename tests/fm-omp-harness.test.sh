@@ -275,6 +275,7 @@ test_spawn_launch_line_and_worker_wiring() {
   esac
   [ "$(fm_busy_classify tmux fake:w omp "$id" "$state")" = "busy fm-spawn" ] \
     || fail "omp spawn must seed the busy-state contract"
+  assert_grep '.omp-session-id' "$HOME_DIR/state/"*.omp-ext.ts "the lane extension must record its session id"
   pass "fm-spawn: the omp launch line clears markers, pins posture, and wires the state-resident extension"
 }
 

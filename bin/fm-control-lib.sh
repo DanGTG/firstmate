@@ -375,28 +375,17 @@ fm_control_omp_model_is_local() {  # <model> <file>
   return 1
 }
 
-# The id of the newest omp session under <sessions-root> that records <worktree>
-# as its cwd and was created at or after <since-epoch>. Worktree slots are reused
-# across tasks, so an older session in the same directory is another task's.
-# With <want-id>, succeeds only if that session exists for <worktree>.
-fm_control_omp_session_id() {  # <sessions-root> <worktree> <since-epoch> [<want-id>]
-  local root=${1-} wt=${2-} since=${3-} want=${4-} file row ts id best_ts=0 best=
-  [ -d "$root" ] && [ -n "$wt" ] && [[ $since =~ ^[0-9]+$ ]] || return 1
-  for file in "$root"/*/*.jsonl; do
+# Whether omp's session store holds session <id> recorded for <worktree>. Which
+# session is the worker's comes from the worker itself (the lane extension
+# writes it), never from guessing among the sessions of a reused directory.
+fm_control_omp_session_exists() {  # <sessions-root> <worktree> <id>
+  local root=${1-} wt=${2-} id=${3-} file
+  [ -d "$root" ] && [ -n "$wt" ] && [[ $id =~ ^[0-9a-f-]+$ ]] || return 1
+  for file in "$root"/*/*"$id".jsonl; do
     [ -f "$file" ] || continue
-    head -n 5 "$file" | grep -qF "\"cwd\":\"$wt\"" || continue
-    row=$(head -n 5 "$file" | jq -r 'select(.type == "session")
-      | "\(.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) \(.id)"' 2>/dev/null) || continue
-    ts=${row%% *} id=${row#* }
-    [[ $ts =~ ^[0-9]+$ ]] && [[ $id =~ ^[0-9a-f-]+$ ]] || continue
-    if [ -n "$want" ]; then
-      [ "$id" = "$want" ] && { printf '%s' "$id"; return 0; }
-    elif [ "$ts" -ge "$since" ] && [ "$ts" -ge "$best_ts" ]; then
-      best_ts=$ts best=$id
-    fi
+    head -n 5 "$file" | grep -qF "\"cwd\":\"$wt\"" && return 0
   done
-  [ -n "$best" ] || return 1
-  printf '%s' "$best"
+  return 1
 }
 
 # Claude session continuity for a Rex relaunch. A Rex Server stop kills the

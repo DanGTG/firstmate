@@ -2533,8 +2533,6 @@ RAW_LAUNCH=0
 RELAUNCH_PRIOR_HARNESS=
 RELAUNCH_PRIOR_CLAUDE_SESSION=
 RELAUNCH_PRIOR_MODEL=
-RELAUNCH_PRIOR_OMP_SESSION=
-RELAUNCH_PRIOR_SPAWN_GEN=
 # 1 when the recorded endpoint is authoritatively gone and this relaunch must
 # create a fresh one for the task rather than adopt its recorded address.
 RELAUNCH_REBIND=0
@@ -2638,8 +2636,6 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RELAUNCH_PRIOR_HARNESS=$(fm_meta_get "$RELAUNCH_META" harness)
   RELAUNCH_PRIOR_CLAUDE_SESSION=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
   RELAUNCH_PRIOR_MODEL=$(fm_meta_get "$RELAUNCH_META" model)
-  RELAUNCH_PRIOR_OMP_SESSION=$(fm_meta_get "$RELAUNCH_META" omp_session_id)
-  RELAUNCH_PRIOR_SPAWN_GEN=$(fm_meta_get "$RELAUNCH_META" spawn_gen)
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
   # A secondmate whose endpoint is gone already has ONE owner for that
@@ -3899,17 +3895,14 @@ relaunch_claude_resume_args() {  # <harness> <backend> <prior-harness> <prior-se
 # API-backed models and a changed model or harness stay fresh.
 relaunch_omp_session() {  # <harness> <kind> <prior-harness> <model> <prior-model> <worktree>
   local harness=${1-} kind=${2-} prior=${3-} model=${4-} prior_model=${5-} wt=${6-}
-  local root since
+  local root id=
   [ "$harness" = omp ] && [ "$prior" = omp ] && [ "$kind" = ship ] || return 0
   [ -z "${FM_OMP_NO_RESUME:-}" ] && [ "$model" = "$prior_model" ] || return 0
   fm_control_omp_model_is_local "$model" "$CONFIG/omp-resume-providers" || return 0
   root=${FM_OMP_SESSIONS_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}/sessions}
-  since=${RELAUNCH_PRIOR_SPAWN_GEN#s}
-  since=${since%%.*}
-  # The session the stopped agent created, else the one it had itself resumed.
-  fm_control_omp_session_id "$root" "$wt" "$since" && return 0
-  [ -n "$RELAUNCH_PRIOR_OMP_SESSION" ] || return 0
-  fm_control_omp_session_id "$root" "$wt" 0 "$RELAUNCH_PRIOR_OMP_SESSION" || true
+  IFS= read -r id 2>/dev/null <"$STATE/$ID.omp-session-id" || [ -n "$id" ] || return 0
+  fm_control_omp_session_exists "$root" "$wt" "$id" && printf '%s' "$id"
+  return 0
 }
 
 # record_claude_session_id: store the session id of the Claude worker now
@@ -7355,6 +7348,7 @@ EOF
     # has no trust gate, yet its cwd-only extension auto-discovery would load a
     # worktree-resident copy a SECOND time next to the explicit -e (verified,
     # omp 18.1.11). Lives in state/, cleaned by teardown.
+    [ "$RELAUNCH" -eq 1 ] || rm -f "$STATE/$ID.omp-session-id"
     cat >"$STATE/$ID.omp-ext.ts" <<EOF
 // Firstmate semantic busy-state events + turn-end notification for omp (Oh My
 // Pi); written by fm-spawn under the contract owned by bin/fm-busy-lib.sh.
@@ -7370,7 +7364,19 @@ EOF
 // inner turn boundary and stays a wake NOTIFICATION touch for the watcher,
 // never current-state truth.
 import { execFile } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
 const notifyTurnEnd = $busy_notify_turnend;
+// Names this worker's session for a resuming relaunch (bin/fm-spawn.sh). A
+// subagent's transcript sits deeper than <store>/<folder>/ and is not recorded.
+const recordSession = (ctx: any) => {
+  try {
+    const id = String(ctx?.sessionManager?.getSessionId?.() ?? "");
+    const file = String(ctx?.sessionManager?.getSessionFile?.() ?? "");
+    if (!id || (file && basename(dirname(dirname(file))) !== "sessions")) return;
+    writeFileSync("$STATE_REAL/$ID.omp-session-id", id + "\\n");
+  } catch {}
+};
 const busyEvent = (state: string, event: string) =>
   new Promise<void>((resolve) => {
     execFile("$FM_ROOT/bin/fm-busy-event.sh", [
@@ -7379,7 +7385,11 @@ const busyEvent = (state: string, event: string) =>
     ], () => resolve());
   });
 export default function (pi: any) {
-  pi.on("agent_start", () => busyEvent("busy", "agent-start"));
+  pi.on("session_start", (_event: any, ctx: any) => recordSession(ctx));
+  pi.on("agent_start", (_event: any, ctx: any) => {
+    recordSession(ctx);
+    return busyEvent("busy", "agent-start");
+  });
   pi.on("agent_end", (event: any) => {
     if (event && event.willContinue === true) return;
     return busyEvent("idle", "agent-end");
