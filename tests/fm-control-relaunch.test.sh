@@ -3503,7 +3503,7 @@ add_omp_lane() {
   printf 'omp' >"$dir/fake/command"
   printf 'omp' >"$dir/fake/becomes"
   mkdir -p "$dir/sessions/slot"
-  printf '%s\n' "$OMP_ID" >"$dir/home/state/$id.omp-session-id"
+  printf '%s\n' "$dir/sessions/slot/x_$OMP_ID.jsonl" >"$dir/home/state/$id.omp-session-file"
   printf '%s\n%s\n' '{"type":"title","v":1}' \
     "{\"type\":\"session\",\"id\":\"$OMP_ID\",\"timestamp\":\"$ts\",\"cwd\":\"$dir/wt\"}" \
     >"$dir/sessions/slot/x_$OMP_ID.jsonl"
@@ -3515,7 +3515,7 @@ SH
 }
 
 relaunch_omp() {  # <case-dir> <id>
-  PI_CODING_AGENT_DIR="$1" run_control "$1" "$2" relaunch --note "keep going"
+  run_control "$1" "$2" relaunch --note "keep going"
 }
 
 test_omp_local_ship_lane_resumes_its_session() {
@@ -3528,7 +3528,7 @@ test_omp_local_ship_lane_resumes_its_session() {
   out=$(relaunch_omp "$dir" om1); rc=$?
   expect_code 0 "$rc" "an omp resume relaunch should succeed"$'\n'"$out"
   launch=$(grep -F 'encode launch-brief' "$dir/fake/literal" | tail -1)
-  assert_contains "$launch" "--resume '$OMP_ID'" "the launch must resume the lane's session"
+  assert_contains "$launch" "--resume '$dir/sessions/slot/x_$OMP_ID.jsonl'" "the launch must resume the lane's session"
   for flag in '--config' '--auto-approve' '--cwd' '--model' ' -e '; do
     assert_contains "$launch" "$flag" "the resume launch must keep $flag"
   done
@@ -3551,14 +3551,13 @@ test_omp_resume_is_refused_where_it_does_not_apply() {
   while read -r name model ts; do
     dir=$(new_case "$name" om2)
     add_omp_lane "$dir" om2 "$model" "$ts"
-    [ "$name" != unrecorded ] || rm "$dir/home/state/om2.omp-session-id"
+    [ "$name" != unrecorded ] || rm "$dir/home/state/om2.omp-session-file"
     [ "$name" != other-worktree ] || sed -i.bak 's|"cwd":"[^"]*"|"cwd":"/elsewhere"|' "$dir/sessions/slot/x_$OMP_ID.jsonl"
     [ "$name" != scout ] || sed -i.bak 's/^kind=ship/kind=scout/' "$dir/home/state/om2.meta"
     out=$(relaunch_omp "$dir" om2 </dev/null); rc=$?
     expect_code 0 "$rc" "$name: the fresh relaunch should succeed"$'\n'"$out"
     assert_no_grep "--resume" "$dir/fake/literal" "$name: the lane must start fresh"
     [ -z "$(meta_field "$dir" om2 omp_session_id)" ] || fail "$name: no session id should be recorded"
-    [ ! -e "$dir/home/state/om2.omp-session-id" ] || fail "$name: a fresh session must drop the old id"
   done <<CASES
 api-backed cloud/coder 2026-12-01T00:00:00.000Z
 unrecorded strata-r9/coder 2026-12-01T00:00:00.000Z
@@ -3581,7 +3580,7 @@ test_omp_resume_that_does_not_start_falls_back_to_fresh() {
   assert_contains "$out" "relaunching fresh" "the fallback should be reported"
   [ -n "$(meta_field "$dir" om3 resume_error)" ] || fail "the failed resume must be recorded"
   [ -z "$(meta_field "$dir" om3 omp_resumed)" ] || fail "the fresh lane is not a resumed one"
-  [ ! -e "$dir/home/state/om3.omp-session-id" ] || fail "the fresh lane must not keep the old session id"
+  [ -e "$dir/home/state/om3.omp-session-file" ] || fail "the record stays until a new worker writes over it"
   pass "fm-control relaunch: a resume that does not start falls back to a fresh relaunch"
 }
 

@@ -3889,19 +3889,18 @@ relaunch_claude_resume_args() {  # <harness> <backend> <prior-harness> <prior-se
   printf -- '--resume %s ' "$(shell_quote "$id")"
 }
 
-# relaunch_omp_session: the id of the session a relaunched omp ship lane should
+# relaunch_omp_session: the transcript of the session a relaunched omp ship lane should
 # resume, or nothing for a fresh one. Only a builder that stays on the same
 # locally served model resumes; scouts (which include reviewers), secondmates,
 # API-backed models and a changed model or harness stay fresh.
 relaunch_omp_session() {  # <harness> <kind> <prior-harness> <model> <prior-model> <worktree>
   local harness=${1-} kind=${2-} prior=${3-} model=${4-} prior_model=${5-} wt=${6-}
-  local root id=
+  local file=
   [ "$harness" = omp ] && [ "$prior" = omp ] && [ "$kind" = ship ] || return 0
   [ -z "${FM_OMP_NO_RESUME:-}" ] && [ "$model" = "$prior_model" ] || return 0
   fm_control_omp_model_is_local "$model" "$CONFIG/omp-resume-providers" || return 0
-  root=${FM_OMP_SESSIONS_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}/sessions}
-  IFS= read -r id 2>/dev/null <"$STATE/$ID.omp-session-id" || [ -n "$id" ] || return 0
-  fm_control_omp_session_exists "$root" "$wt" "$id" && printf '%s' "$id"
+  IFS= read -r file 2>/dev/null <"$STATE/$ID.omp-session-file" || [ -n "$file" ] || return 0
+  fm_control_omp_session_resumable "$file" "$wt" && printf '%s' "$file"
   return 0
 }
 
@@ -7348,6 +7347,7 @@ EOF
     # has no trust gate, yet its cwd-only extension auto-discovery would load a
     # worktree-resident copy a SECOND time next to the explicit -e (verified,
     # omp 18.1.11). Lives in state/, cleaned by teardown.
+    [ "$RELAUNCH" -eq 1 ] || rm -f "$STATE/$ID.omp-session-file"
     cat >"$STATE/$ID.omp-ext.ts" <<EOF
 // Firstmate semantic busy-state events + turn-end notification for omp (Oh My
 // Pi); written by fm-spawn under the contract owned by bin/fm-busy-lib.sh.
@@ -7366,14 +7366,13 @@ import { execFile } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 const notifyTurnEnd = $busy_notify_turnend;
-// Names this worker's session for a resuming relaunch (bin/fm-spawn.sh). A
+// Records this worker's session file for a resuming relaunch (bin/fm-spawn.sh). A
 // subagent's transcript sits deeper than <store>/<folder>/ and is not recorded.
 const recordSession = (ctx: any) => {
   try {
-    const id = String(ctx?.sessionManager?.getSessionId?.() ?? "");
     const file = String(ctx?.sessionManager?.getSessionFile?.() ?? "");
-    if (!id || (file && basename(dirname(dirname(file))) !== "sessions")) return;
-    writeFileSync("$STATE_REAL/$ID.omp-session-id", id + "\\n");
+    if (!file || basename(dirname(dirname(file))) !== "sessions") return;
+    writeFileSync("$STATE_REAL/$ID.omp-session-file", file + "\\n");
   } catch {}
 };
 const busyEvent = (state: string, event: string) =>
@@ -7659,12 +7658,10 @@ else
 fi
 SPAWN_META_PATH=$SPAWN_META_TMP
 # Chosen before the record is written, so the record names what the launch resumes.
-OMP_RESUME_ID=
+OMP_RESUME_FILE=
 if [ "$RELAUNCH" -eq 1 ] && [ "$RAW_LAUNCH" = 0 ]; then
-  OMP_RESUME_ID=$(relaunch_omp_session "$HARNESS" "$KIND" "$RELAUNCH_PRIOR_HARNESS" "${MODEL:-default}" "$RELAUNCH_PRIOR_MODEL" "$WT") || OMP_RESUME_ID=
+  OMP_RESUME_FILE=$(relaunch_omp_session "$HARNESS" "$KIND" "$RELAUNCH_PRIOR_HARNESS" "${MODEL:-default}" "$RELAUNCH_PRIOR_MODEL" "$WT") || OMP_RESUME_FILE=
 fi
-# A fresh session must not leave an earlier one's id for a later relaunch.
-[ -n "$OMP_RESUME_ID" ] || rm -f "$STATE/$ID.omp-session-id"
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
@@ -7699,8 +7696,9 @@ preserve_relaunch_meta() {
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_remote=$EXTERNAL_BACKUP_REMOTE"
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_prefix=$EXTERNAL_BACKUP_PREFIX"
   echo "model=${MODEL:-default}"
-  if [ -n "${OMP_RESUME_ID:-}" ]; then
-    echo "omp_session_id=$OMP_RESUME_ID"
+  if [ -n "${OMP_RESUME_FILE:-}" ]; then
+    omp_resume_id=${OMP_RESUME_FILE##*_}
+    echo "omp_session_id=${omp_resume_id%.jsonl}"
     echo "omp_resumed=1"
   fi
   [ -z "${FM_OMP_RESUME_ERROR:-}" ] || echo "resume_error=$FM_OMP_RESUME_ERROR"
@@ -7913,8 +7911,8 @@ if [ "$RELAUNCH" -eq 1 ]; then
 fi
 LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
 OMP_RESUME_ARGS=
-if [ -n "$OMP_RESUME_ID" ]; then
-  OMP_RESUME_ARGS="--resume $(shell_quote "$OMP_RESUME_ID") "
+if [ -n "$OMP_RESUME_FILE" ]; then
+  OMP_RESUME_ARGS="--resume $(shell_quote "$OMP_RESUME_FILE") "
   # The resumed conversation already holds the brief, so it gets only the news.
   OMP_RESUME_PROMPT="$STATE_REAL/$ID.omp-resume-prompt"
   {

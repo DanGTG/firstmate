@@ -375,17 +375,13 @@ fm_control_omp_model_is_local() {  # <model> <file>
   return 1
 }
 
-# Whether omp's session store holds session <id> recorded for <worktree>. Which
-# session is the worker's comes from the worker itself (the lane extension
-# writes it), never from guessing among the sessions of a reused directory.
-fm_control_omp_session_exists() {  # <sessions-root> <worktree> <id>
-  local root=${1-} wt=${2-} id=${3-} file
-  [ -d "$root" ] && [ -n "$wt" ] && [[ $id =~ ^[0-9a-f-]+$ ]] || return 1
-  for file in "$root"/*/*"$id".jsonl; do
-    [ -f "$file" ] || continue
-    head -n 5 "$file" | grep -qF "\"cwd\":\"$wt\"" && return 0
-  done
-  return 1
+# Whether <file> is an omp session transcript recorded for <worktree>. Which file
+# is the worker's comes from the worker itself (the lane extension writes its
+# path), so no session store is searched or guessed.
+fm_control_omp_session_resumable() {  # <file> <worktree>
+  local file=${1-} wt=${2-}
+  [ -f "$file" ] && [ -n "$wt" ] && [[ $file == *.jsonl ]] || return 1
+  head -n 5 "$file" | grep -qF "\"cwd\":\"$wt\""
 }
 
 # Claude session continuity for a Rex relaunch. A Rex Server stop kills the
