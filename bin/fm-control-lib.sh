@@ -346,8 +346,42 @@ fm_control_relaunch_resume_flag() {  # <harness> <registered-agent>
     pi|pi-signed)
       [ "${2-}" = pi ] && printf -- '--session'
       ;;
+    omp)
+      # omp resumes an id read from its own session store, not one the runtime
+      # registered (fm_control_omp_session_id below), so no label applies.
+      printf -- '--resume'
+      ;;
   esac
   return 0
+}
+
+# omp session continuity. A lane on locally owned inference that is relaunched
+# resumes its conversation, so it does not reread its whole context cold.
+
+# Whether <model> (provider/id) is served by inference this fleet owns. <file>
+# holds one provider glob per line; without it the list is `strata-*`.
+fm_control_omp_model_is_local() {  # <model> <file>
+  local model=${1-} file=${2-} provider pattern
+  case "$model" in */*) provider=${model%%/*} ;; *) return 1 ;; esac
+  if [ -f "$file" ]; then
+    while IFS= read -r pattern || [ -n "$pattern" ]; do
+      case "$pattern" in ''|'#'*) continue ;; esac
+      # shellcheck disable=SC2254 # the line is meant to be a glob
+      case "$provider" in $pattern) return 0 ;; esac
+    done <"$file"
+    return 1
+  fi
+  case "$provider" in strata-*) return 0 ;; esac
+  return 1
+}
+
+# Whether <file> is an omp session transcript recorded for <worktree>. Which file
+# is the worker's comes from the worker itself (the lane extension writes its
+# path), so no session store is searched or guessed.
+fm_control_omp_session_resumable() {  # <file> <worktree>
+  local file=${1-} wt=${2-}
+  [ -f "$file" ] && [ -n "$wt" ] && [[ $file == *.jsonl ]] || return 1
+  head -n 5 "$file" | grep -qF "\"cwd\":\"$wt\""
 }
 
 # Claude session continuity for a Rex relaunch. A Rex Server stop kills the

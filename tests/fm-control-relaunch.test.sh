@@ -3490,6 +3490,119 @@ SH
 test_relaunch_off_opencode_removes_tracked_wiring
 test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
+# --- omp session resume ------------------------------------------------------
+
+OMP_ID=01a26b74-410e-7222-bdbc-75665918eb35
+
+# add_omp_lane <case-dir> <id> <model> <session-timestamp>
+add_omp_lane() {
+  local dir=$1 id=$2 model=$3 ts=$4
+  add_ship_task "$dir" "$id" omp
+  sed -i.bak "s|^model=default|model=$model|" "$dir/home/state/$id.meta"
+  printf 'spawn_gen=s1000000000.1.1\n' >>"$dir/home/state/$id.meta"
+  printf 'omp' >"$dir/fake/command"
+  printf 'omp' >"$dir/fake/becomes"
+  mkdir -p "$dir/sessions/slot"
+  printf '%s\n' "$dir/sessions/slot/x_$OMP_ID.jsonl" >"$dir/home/state/$id.omp-session-file"
+  printf '%s\n%s\n' '{"type":"title","v":1}' \
+    "{\"type\":\"session\",\"id\":\"$OMP_ID\",\"timestamp\":\"$ts\",\"cwd\":\"$dir/wt\"}" \
+    >"$dir/sessions/slot/x_$OMP_ID.jsonl"
+  cat >"$dir/fakebin/omp" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" != models ] || printf '%s\n' '{"models":[{"provider":"strata-r9","selector":"strata-r9/coder","id":"coder"},{"provider":"cloud","selector":"cloud/coder","id":"coder"}]}'
+SH
+  chmod +x "$dir/fakebin/omp"
+}
+
+relaunch_omp() {  # <case-dir> <id>
+  run_control "$1" "$2" relaunch --note "keep going"
+}
+
+test_omp_local_ship_lane_resumes_its_session() {
+  local dir out rc launch flag
+  dir=$(new_case ompres om1)
+  add_omp_lane "$dir" om1 strata-r9/coder 2026-12-01T00:00:00.000Z
+  # A newer session in the same worktree, such as manual debugging, is not the lane's.
+  sed 's/"id":"[^"]*"/"id":"ffffffff-0000-4000-8000-000000000000"/' "$dir/sessions/slot/x_$OMP_ID.jsonl" \
+    >"$dir/sessions/slot/y_ffffffff-0000-4000-8000-000000000000.jsonl"
+  out=$(relaunch_omp "$dir" om1); rc=$?
+  expect_code 0 "$rc" "an omp resume relaunch should succeed"$'\n'"$out"
+  launch=$(grep -F 'encode launch-brief' "$dir/fake/literal" | tail -1)
+  assert_contains "$launch" "--resume '$dir/sessions/slot/x_$OMP_ID.jsonl'" "the launch must resume the lane's session"
+  for flag in '--config' '--auto-approve' '--cwd' '--model' ' -e '; do
+    assert_contains "$launch" "$flag" "the resume launch must keep $flag"
+  done
+  # The status reporter is armed on its own line of the same staged launch.
+  assert_grep "fm-osc7501.sh' arm --task 'om1' --harness 'omp'" "$dir/fake/literal" \
+    "the resume launch must re-arm the status reporter"
+  assert_contains "$launch" "om1.omp-resume-prompt" "a resumed lane gets the news, not the whole brief"
+  assert_grep "keep going" "$dir/home/state/om1.omp-resume-prompt" "the progress note is the next prompt"
+  [ "$(meta_field "$dir" om1 omp_session_id)" = "$OMP_ID" ] || fail "the record should name the resumed session"
+  printf 'omp' >"$dir/fake/command"
+  out=$(relaunch_omp "$dir" om1); rc=$?
+  expect_code 0 "$rc" "a second relaunch should succeed"$'\n'"$out"
+  [ "$(meta_field "$dir" om1 omp_session_id)" = "$OMP_ID" ] \
+    || fail "a second relaunch must keep the session it had already resumed"
+  pass "fm-control relaunch: a local omp ship lane resumes its own session with its full launch line"
+}
+
+test_omp_resume_is_refused_where_it_does_not_apply() {
+  local dir out rc name model ts
+  while read -r name model ts; do
+    dir=$(new_case "$name" om2)
+    add_omp_lane "$dir" om2 "$model" "$ts"
+    [ "$name" != unrecorded ] || rm "$dir/home/state/om2.omp-session-file"
+    [ "$name" != other-worktree ] || sed -i.bak 's|"cwd":"[^"]*"|"cwd":"/elsewhere"|' "$dir/sessions/slot/x_$OMP_ID.jsonl"
+    [ "$name" != scout ] || sed -i.bak 's/^kind=ship/kind=scout/' "$dir/home/state/om2.meta"
+    out=$(relaunch_omp "$dir" om2 </dev/null); rc=$?
+    expect_code 0 "$rc" "$name: the fresh relaunch should succeed"$'\n'"$out"
+    assert_no_grep "--resume" "$dir/fake/literal" "$name: the lane must start fresh"
+    [ -z "$(meta_field "$dir" om2 omp_session_id)" ] || fail "$name: no session id should be recorded"
+  done <<CASES
+api-backed cloud/coder 2026-12-01T00:00:00.000Z
+unrecorded strata-r9/coder 2026-12-01T00:00:00.000Z
+other-worktree strata-r9/coder 2026-12-01T00:00:00.000Z
+scout strata-r9/coder 2026-12-01T00:00:00.000Z
+CASES
+  pass "fm-control relaunch: API models, scouts and sessions the worker did not record stay fresh"
+}
+
+test_omp_resume_that_does_not_start_falls_back_to_fresh() {
+  local dir out rc
+  dir=$(new_case ompfail om3)
+  add_omp_lane "$dir" om3 strata-r9/coder 2026-12-01T00:00:00.000Z
+  # The resume launch leaves the pane at a shell; the fresh one starts an agent.
+  awk '/encode launch-brief.*Firstmate operational input/ { print "        *\047--resume\047*) : ;;" } { print }' \
+    "$dir/fakebin/tmux" >"$dir/fakebin/tmux.new"
+  cat "$dir/fakebin/tmux.new" >"$dir/fakebin/tmux"
+  out=$(relaunch_omp "$dir" om3); rc=$?
+  expect_code 0 "$rc" "the fallback should succeed"$'\n'"$out"
+  assert_contains "$out" "relaunching fresh" "the fallback should be reported"
+  [ -n "$(meta_field "$dir" om3 resume_error)" ] || fail "the failed resume must be recorded"
+  [ -z "$(meta_field "$dir" om3 omp_resumed)" ] || fail "the fresh lane is not a resumed one"
+  [ -e "$dir/home/state/om3.omp-session-file" ] || fail "the record stays until a new worker writes over it"
+  pass "fm-control relaunch: a resume that does not start falls back to a fresh relaunch"
+}
+
+test_omp_resume_in_an_unclear_state_is_not_launched_over() {
+  local dir out rc
+  dir=$(new_case ompunclear om4)
+  add_omp_lane "$dir" om4 strata-r9/coder 2026-12-01T00:00:00.000Z
+  # The resume launch leaves something the backend cannot classify.
+  awk '/encode launch-brief.*Firstmate operational input/ { print "        *\047--resume\047*) printf mystery > \"$D/command\" ;;" } { print }' \
+    "$dir/fakebin/tmux" >"$dir/fakebin/tmux.new"
+  cat "$dir/fakebin/tmux.new" >"$dir/fakebin/tmux"
+  out=$(relaunch_omp "$dir" om4); rc=$?
+  [ "$rc" -ne 0 ] || fail "an unconfirmed resume must refuse"$'\n'"$out"
+  assert_not_contains "$out" "relaunching fresh" "nothing may be launched over an unclear endpoint"
+  [ "$(grep -c 'encode launch-brief' "$dir/fake/literal")" = 1 ] || fail "only the resume may have been launched"
+  pass "fm-control relaunch: a resume in an unclear state is not launched over"
+}
+
+test_omp_local_ship_lane_resumes_its_session
+test_omp_resume_in_an_unclear_state_is_not_launched_over
+test_omp_resume_is_refused_where_it_does_not_apply
+test_omp_resume_that_does_not_start_falls_back_to_fresh
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
