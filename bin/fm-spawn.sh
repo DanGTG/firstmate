@@ -7348,7 +7348,6 @@ EOF
     # has no trust gate, yet its cwd-only extension auto-discovery would load a
     # worktree-resident copy a SECOND time next to the explicit -e (verified,
     # omp 18.1.11). Lives in state/, cleaned by teardown.
-    [ "$RELAUNCH" -eq 1 ] || rm -f "$STATE/$ID.omp-session-id"
     cat >"$STATE/$ID.omp-ext.ts" <<EOF
 // Firstmate semantic busy-state events + turn-end notification for omp (Oh My
 // Pi); written by fm-spawn under the contract owned by bin/fm-busy-lib.sh.
@@ -7664,6 +7663,8 @@ OMP_RESUME_ID=
 if [ "$RELAUNCH" -eq 1 ] && [ "$RAW_LAUNCH" = 0 ]; then
   OMP_RESUME_ID=$(relaunch_omp_session "$HARNESS" "$KIND" "$RELAUNCH_PRIOR_HARNESS" "${MODEL:-default}" "$RELAUNCH_PRIOR_MODEL" "$WT") || OMP_RESUME_ID=
 fi
+# A fresh session must not leave an earlier one's id for a later relaunch.
+[ -n "$OMP_RESUME_ID" ] || rm -f "$STATE/$ID.omp-session-id"
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {

@@ -3558,6 +3558,7 @@ test_omp_resume_is_refused_where_it_does_not_apply() {
     expect_code 0 "$rc" "$name: the fresh relaunch should succeed"$'\n'"$out"
     assert_no_grep "--resume" "$dir/fake/literal" "$name: the lane must start fresh"
     [ -z "$(meta_field "$dir" om2 omp_session_id)" ] || fail "$name: no session id should be recorded"
+    [ ! -e "$dir/home/state/om2.omp-session-id" ] || fail "$name: a fresh session must drop the old id"
   done <<CASES
 api-backed cloud/coder 2026-12-01T00:00:00.000Z
 unrecorded strata-r9/coder 2026-12-01T00:00:00.000Z
@@ -3580,6 +3581,7 @@ test_omp_resume_that_does_not_start_falls_back_to_fresh() {
   assert_contains "$out" "relaunching fresh" "the fallback should be reported"
   [ -n "$(meta_field "$dir" om3 resume_error)" ] || fail "the failed resume must be recorded"
   [ -z "$(meta_field "$dir" om3 omp_resumed)" ] || fail "the fresh lane is not a resumed one"
+  [ ! -e "$dir/home/state/om3.omp-session-id" ] || fail "the fresh lane must not keep the old session id"
   pass "fm-control relaunch: a resume that does not start falls back to a fresh relaunch"
 }
 
