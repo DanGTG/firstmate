@@ -1357,6 +1357,7 @@ do_relaunch() {
   [ "$TARGET_EFFORT" = default ] || spawn_args+=(--effort "$TARGET_EFFORT")
   [ -z "$TARGET_ACCOUNT" ] || spawn_args+=(--account "$TARGET_ACCOUNT")
   if FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" \
+      FM_OMP_RESUME_NOTE_FILE="${NOTE:+$NOTE_FILE}" \
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then
     RELAUNCH_META_PUBLISHED=1
     # $T was resolved from the record before the launch. When the recorded
@@ -1382,6 +1383,15 @@ do_relaunch() {
     die "the replacement agent for $ID could not be launched on $TARGET_HARNESS"
   fi
 
+  if ! state=$(wait_agent_state "$LAUNCH_WAIT" alive) \
+     && [ "$(fm_meta_get "$META" omp_resumed)" = 1 ]; then
+    # A resume that does not come up falls back to the fresh relaunch once.
+    echo "warning: resuming $ID's omp session did not start an agent; relaunching fresh" >&2
+    FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_OMP_NO_RESUME=1 \
+      FM_OMP_RESUME_ERROR="omp --resume did not start within ${LAUNCH_WAIT}s" \
+      "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null \
+      || die "the fresh replacement agent for $ID could not be launched after its resume failed"
+  fi
   state=$(wait_agent_state "$LAUNCH_WAIT" alive) || {
     die "the replacement agent for $ID did not come up within ${LAUNCH_WAIT}s (endpoint reads '$state')"
   }

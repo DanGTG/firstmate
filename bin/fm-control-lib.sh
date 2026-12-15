@@ -346,8 +346,57 @@ fm_control_relaunch_resume_flag() {  # <harness> <registered-agent>
     pi|pi-signed)
       [ "${2-}" = pi ] && printf -- '--session'
       ;;
+    omp)
+      # omp resumes an id read from its own session store, not one the runtime
+      # registered (fm_control_omp_session_id below), so no label applies.
+      printf -- '--resume'
+      ;;
   esac
   return 0
+}
+
+# omp session continuity. A lane on locally owned inference that is relaunched
+# resumes its conversation, so it does not reread its whole context cold.
+
+# Whether <model> (provider/id) is served by inference this fleet owns. <file>
+# holds one provider glob per line; without it the list is `strata-*`.
+fm_control_omp_model_is_local() {  # <model> <file>
+  local model=${1-} file=${2-} provider pattern
+  case "$model" in */*) provider=${model%%/*} ;; *) return 1 ;; esac
+  if [ -f "$file" ]; then
+    while IFS= read -r pattern || [ -n "$pattern" ]; do
+      case "$pattern" in ''|'#'*) continue ;; esac
+      # shellcheck disable=SC2254 # the line is meant to be a glob
+      case "$provider" in $pattern) return 0 ;; esac
+    done <"$file"
+    return 1
+  fi
+  case "$provider" in strata-*) return 0 ;; esac
+  return 1
+}
+
+# The id of the newest omp session under <sessions-root> that records <worktree>
+# as its cwd and was created at or after <since-epoch>. Worktree slots are reused
+# across tasks, so an older session in the same directory is another task's.
+# With <want-id>, succeeds only if that session exists for <worktree>.
+fm_control_omp_session_id() {  # <sessions-root> <worktree> <since-epoch> [<want-id>]
+  local root=${1-} wt=${2-} since=${3-} want=${4-} file row ts id best_ts=0 best=
+  [ -d "$root" ] && [ -n "$wt" ] && [[ $since =~ ^[0-9]+$ ]] || return 1
+  for file in "$root"/*/*.jsonl; do
+    [ -f "$file" ] || continue
+    head -n 5 "$file" | grep -qF "\"cwd\":\"$wt\"" || continue
+    row=$(head -n 5 "$file" | jq -r 'select(.type == "session")
+      | "\(.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) \(.id)"' 2>/dev/null) || continue
+    ts=${row%% *} id=${row#* }
+    [[ $ts =~ ^[0-9]+$ ]] && [[ $id =~ ^[0-9a-f-]+$ ]] || continue
+    if [ -n "$want" ]; then
+      [ "$id" = "$want" ] && { printf '%s' "$id"; return 0; }
+    elif [ "$ts" -ge "$since" ] && [ "$ts" -ge "$best_ts" ]; then
+      best_ts=$ts best=$id
+    fi
+  done
+  [ -n "$best" ] || return 1
+  printf '%s' "$best"
 }
 
 # Claude session continuity for a Rex relaunch. A Rex Server stop kills the

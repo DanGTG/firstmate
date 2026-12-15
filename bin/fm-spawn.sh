@@ -2532,6 +2532,9 @@ RAW_LAUNCH=0
 # refuses here exactly as it refuses there.
 RELAUNCH_PRIOR_HARNESS=
 RELAUNCH_PRIOR_CLAUDE_SESSION=
+RELAUNCH_PRIOR_MODEL=
+RELAUNCH_PRIOR_OMP_SESSION=
+RELAUNCH_PRIOR_SPAWN_GEN=
 # 1 when the recorded endpoint is authoritatively gone and this relaunch must
 # create a fresh one for the task rather than adopt its recorded address.
 RELAUNCH_REBIND=0
@@ -2634,6 +2637,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
   esac
   RELAUNCH_PRIOR_HARNESS=$(fm_meta_get "$RELAUNCH_META" harness)
   RELAUNCH_PRIOR_CLAUDE_SESSION=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
+  RELAUNCH_PRIOR_MODEL=$(fm_meta_get "$RELAUNCH_META" model)
+  RELAUNCH_PRIOR_OMP_SESSION=$(fm_meta_get "$RELAUNCH_META" omp_session_id)
+  RELAUNCH_PRIOR_SPAWN_GEN=$(fm_meta_get "$RELAUNCH_META" spawn_gen)
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
   # A secondmate whose endpoint is gone already has ONE owner for that
@@ -3082,7 +3088,7 @@ launch_template() {
   # session_stop continuation. The busy extension is the exception: it lives
   # outside the home, so discovery never sees it, and -e is the only load.
   omp)
-    printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS FM_OMP_HARNESS=omp OMP_SKIP_SETUP=1 __OMPBIN____OMPPROFILE__ --config __OMPWORKERCFG__ --auto-approve --cwd __WORKTREE__ __MODELFLAG____EFFORTFLAG__-e __OMPEXT__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+    printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS FM_OMP_HARNESS=omp OMP_SKIP_SETUP=1 __OMPBIN____OMPPROFILE__ --config __OMPWORKERCFG__ --auto-approve --cwd __WORKTREE__ __MODELFLAG____EFFORTFLAG____OMPRESUME__-e __OMPEXT__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     ;;
   # agy (Antigravity CLI): --prompt-interactive "<brief>" starts the supervised
   # interactive session and auto-submits it, so the brief rides the launch
@@ -3885,6 +3891,25 @@ relaunch_claude_resume_args() {  # <harness> <backend> <prior-harness> <prior-se
   rex_claude_resume_enabled || return 0
   id=$(fm_control_claude_resumable_session "$(claude_config_root)" "$prior" "${4-}") || return 0
   printf -- '--resume %s ' "$(shell_quote "$id")"
+}
+
+# relaunch_omp_session: the id of the session a relaunched omp ship lane should
+# resume, or nothing for a fresh one. Only a builder that stays on the same
+# locally served model resumes; scouts (which include reviewers), secondmates,
+# API-backed models and a changed model or harness stay fresh.
+relaunch_omp_session() {  # <harness> <kind> <prior-harness> <model> <prior-model> <worktree>
+  local harness=${1-} kind=${2-} prior=${3-} model=${4-} prior_model=${5-} wt=${6-}
+  local root since
+  [ "$harness" = omp ] && [ "$prior" = omp ] && [ "$kind" = ship ] || return 0
+  [ -z "${FM_OMP_NO_RESUME:-}" ] && [ "$model" = "$prior_model" ] || return 0
+  fm_control_omp_model_is_local "$model" "$CONFIG/omp-resume-providers" || return 0
+  root=${FM_OMP_SESSIONS_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}/sessions}
+  since=${RELAUNCH_PRIOR_SPAWN_GEN#s}
+  since=${since%%.*}
+  # The session the stopped agent created, else the one it had itself resumed.
+  fm_control_omp_session_id "$root" "$wt" "$since" && return 0
+  [ -n "$RELAUNCH_PRIOR_OMP_SESSION" ] || return 0
+  fm_control_omp_session_id "$root" "$wt" 0 "$RELAUNCH_PRIOR_OMP_SESSION" || true
 }
 
 # record_claude_session_id: store the session id of the Claude worker now
@@ -7624,10 +7649,15 @@ else
   SPAWN_FRESH_COMMIT_PENDING=1
 fi
 SPAWN_META_PATH=$SPAWN_META_TMP
+# Chosen before the record is written, so the record names what the launch resumes.
+OMP_RESUME_ID=
+if [ "$RELAUNCH" -eq 1 ] && [ "$RAW_LAUNCH" = 0 ]; then
+  OMP_RESUME_ID=$(relaunch_omp_session "$HARNESS" "$KIND" "$RELAUNCH_PRIOR_HARNESS" "${MODEL:-default}" "$RELAUNCH_PRIOR_MODEL" "$WT") || OMP_RESUME_ID=
+fi
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend omp_session_id omp_resumed resume_error herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7658,6 +7688,11 @@ preserve_relaunch_meta() {
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_remote=$EXTERNAL_BACKUP_REMOTE"
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_prefix=$EXTERNAL_BACKUP_PREFIX"
   echo "model=${MODEL:-default}"
+  if [ -n "${OMP_RESUME_ID:-}" ]; then
+    echo "omp_session_id=$OMP_RESUME_ID"
+    echo "omp_resumed=1"
+  fi
+  [ -z "${FM_OMP_RESUME_ERROR:-}" ] || echo "resume_error=$FM_OMP_RESUME_ERROR"
   echo "effort=${EFFORT:-default}"
   [ -z "$DISPATCH_OVERRIDE" ] || printf 'dispatch_override=%s\n' "$DISPATCH_OVERRIDE"
   # The detected OpenCode major, recorded so fm-control sends the exit key this
@@ -7866,6 +7901,23 @@ if [ "$RELAUNCH" -eq 1 ]; then
   CLAUDE_RESUME_ARGS=$(relaunch_claude_resume_args "$HARNESS" "$BACKEND" "$RELAUNCH_PRIOR_HARNESS" "$RELAUNCH_PRIOR_CLAUDE_SESSION") || CLAUDE_RESUME_ARGS=
 fi
 LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
+OMP_RESUME_ARGS=
+if [ -n "$OMP_RESUME_ID" ]; then
+  OMP_RESUME_ARGS="--resume $(shell_quote "$OMP_RESUME_ID") "
+  # The resumed conversation already holds the brief, so it gets only the news.
+  OMP_RESUME_PROMPT="$STATE_REAL/$ID.omp-resume-prompt"
+  {
+    echo "You were relaunched and this is your earlier conversation. The local copy and every uncommitted change are as you left them."
+    echo "Check your instruction inbox $STATE_REAL/$ID.inbox, act on each *.msg in numeric order, then move it to handled/."
+    if [ -n "${FM_OMP_RESUME_NOTE_FILE:-}" ] && [ -f "$FM_OMP_RESUME_NOTE_FILE" ]; then
+      echo
+      cat "$FM_OMP_RESUME_NOTE_FILE"
+    fi
+  } >"$OMP_RESUME_PROMPT" || { echo "error: could not write the resume prompt $OMP_RESUME_PROMPT" >&2; exit 1; }
+  sq_resume_prompt=$(shell_quote "$OMP_RESUME_PROMPT")
+  LAUNCH=${LAUNCH//__BRIEF__/$sq_resume_prompt}
+fi
+LAUNCH=${LAUNCH//__OMPRESUME__/$OMP_RESUME_ARGS}
 LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
 CLAUDE_EXCLUDE=
 [ -z "$EXCLUDE_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$EXCLUDE_TOOLS") "

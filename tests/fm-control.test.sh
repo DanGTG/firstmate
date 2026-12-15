@@ -1440,7 +1440,8 @@ pi-signed|claude|
 claude|claude|
 codex|codex|
 opencode|opencode|
-omp|omp|
+omp|omp|--resume
+omp||--resume
 grok|grok|
 kimi|kimi|
 cursor|cursor|
