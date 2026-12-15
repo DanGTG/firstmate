@@ -7363,7 +7363,7 @@ EOF
 // inner turn boundary and stays a wake NOTIFICATION touch for the watcher,
 // never current-state truth.
 import { execFile } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 const notifyTurnEnd = $busy_notify_turnend;
 // Records this worker's session file for a resuming relaunch (bin/fm-spawn.sh). A
@@ -7383,6 +7383,12 @@ const busyEvent = (state: string, event: string) =>
     ], () => resolve());
   });
 export default function (pi: any) {
+  // A worker that got this far replaces the earlier one, so its record goes; a
+  // launch that never loads keeps it. Once per process, so a subagent keeps ours.
+  if (!(globalThis as any).fmOmpRecordRetired) {
+    (globalThis as any).fmOmpRecordRetired = true;
+    try { rmSync("$STATE_REAL/$ID.omp-session-file", { force: true }); } catch {}
+  }
   pi.on("session_start", (_event: any, ctx: any) => recordSession(ctx));
   pi.on("agent_start", (_event: any, ctx: any) => {
     recordSession(ctx);

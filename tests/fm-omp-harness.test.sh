@@ -248,6 +248,33 @@ run_scout_spawn() {  # <home> <wt> <fakebin> <launch-log> <spawn-args...>
   FM_FAKE_LAUNCH_LOG="$launchlog" fm_test_run_spawn "$home" "$wt" "$fakebin" "$@" --scout
 }
 
+# Drive the generated extension: loading retires the earlier worker's record, the
+# top-level session writes its own, and a subagent neither writes nor erases.
+check_session_record() {  # <extension>
+  local ext=$1 record=${1%.omp-ext.ts}.omp-session-file driver="$TMP_ROOT/drive-record.mjs" out
+  printf '/old/sessions/slot/old.jsonl\n' >"$record"
+  cat >"$driver" <<'JS'
+import { existsSync, readFileSync } from "node:fs";
+const [ext, record] = process.argv.slice(2);
+const factory = (await import(ext)).default;
+const handlers = {};
+const pi = { on: (name, fn) => { handlers[name] = fn; } };
+const ctx = (file) => ({ sessionManager: { getSessionFile: () => file } });
+const read = () => (existsSync(record) ? readFileSync(record, "utf8").trim() : "none");
+factory(pi);
+console.log(read());
+handlers.session_start({}, ctx("/s/sessions/slot/mine.jsonl"));
+handlers.session_start({}, ctx("/s/sessions/slot/mine/sub.jsonl"));
+factory(pi);
+console.log(read());
+JS
+  out=$(node --experimental-strip-types --no-warnings "$driver" "$ext" "$record" 2>&1) \
+    || fail "driving the session record failed: $out"
+  [ "$out" = "none
+/s/sessions/slot/mine.jsonl" ] || fail "unexpected session record sequence: $out"
+  rm -f "$record"
+}
+
 test_spawn_launch_line_and_worker_wiring() {
   local rec id=omp-launch-q1 out status launch state
   rec=$(make_spawn_case launch omp "$id")
@@ -275,7 +302,8 @@ test_spawn_launch_line_and_worker_wiring() {
   esac
   [ "$(fm_busy_classify tmux fake:w omp "$id" "$state")" = "busy fm-spawn" ] \
     || fail "omp spawn must seed the busy-state contract"
-  assert_grep '.omp-session-file' "$HOME_DIR/state/"*.omp-ext.ts "the lane extension must record its session id"
+  assert_grep '.omp-session-file' "$HOME_DIR/state/"*.omp-ext.ts "the lane extension must record its session file"
+  check_session_record "$HOME_DIR/state/"*.omp-ext.ts
   pass "fm-spawn: the omp launch line clears markers, pins posture, and wires the state-resident extension"
 }
 
